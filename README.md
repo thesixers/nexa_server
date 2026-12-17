@@ -1,178 +1,46 @@
-# Nexa Server
+# Nexa Server (Go)
 
-> **Real-time communication backend** -- powering voice and video calls with WebRTC signaling, multi-method authentication, and user management.
+High-performance Go backend for **Nexa**, handling device identity registration, E.164 phone number lookup against **PostgreSQL**, and native **WebSocket** WebRTC signaling.
 
----
+## Endpoints
 
-## Overview
+- `GET /health` — Health + PostgreSQL readiness check
+- `POST /device/register` — Register `device_id`, `hashed_secret` (SHA-256 hex), `numbers[]`, and optional `fcm_token` (last-device-wins)
+- `POST /device/update-numbers` *(auth)* — Replace active numbers for the authenticated device
+- `POST /device/push-token` *(auth)* — Save/refresh the device's FCM token
+- `DELETE /device/number` *(auth)* — Remove a number owned by the authenticated device
+- `GET /lookup?numbers=+234...,+1...` *(auth)* — Batch lookup returning `{ "results": { "+234...": "device_id", "+1...": null } }`
+- `POST /call/reject` *(auth)* — Reject an incoming buffered call from notification actions without opening a WebSocket
+- `GET /ws` *(auth)* — Native WebSocket signaling (`signal`, `claim_call`, `call-cancelled`, `line_busy`, `call-rejected`) with 30s pending-call buffer and high-priority FCM HTTP v1 wakeups
 
-Nexa Server is the backend API and signaling server for the **Nexa** communication platform. Built with **Express** and **Socket.IO**, it handles real-time WebRTC call signaling, user authentication (Google, email OTP, phone OTP), and user profile management -- all backed by **MongoDB**.
+Requests work both at root (`/lookup`) and under `BASE_PATH` (`/nexa/lookup`, configurable via `BASE_PATH`).
 
-## System Architecture
+## Authentication Headers
 
-```
-                          +------------------------------------------+
-                          |              NEXA SERVER                  |
-                          |               (app.js)                   |
-                          +----+-----------------+-------------------+
-                               |                 |
-              +----------------+--+           +--+------------------+
-              |   Express (REST)  |           |  Socket.IO (WS)    |
-              +--------+----------+           +---------+-----------+
-                       |                                |
-         +-------------+-------------+       +----------+-----------+
-         |             |             |       |          |           |
-   +-----+------+ +---+----+ +------+--+ +--+---+ +---+----+ +----+------+
-   | Auth Routes| | User   | | Phone  | | register| | signal | | disconnect|
-   |            | | Routes | | Routes | |        | |        | |           |
-   +-----+------+ +---+----+ +------+--+ +--+---+ +---+----+ +----+------+
-         |             |             |       |          |           |
-         |             +------+------+       +----+-----+-----------+
-         |                    |                   |
-   +-----+------+      +-----+------+      +-----+------+
-   | middlewares |      |   model    |      | controllers |
-   +-----+------+      +-----+------+      +-----+------+
-         |                    |                   |
-    +----+----+          +----+----+              |
-    |         |          |    |    |              |
- +--+---+ +--+----+ +---+-+ +-+--+ +-----+  +---+------------+
- | JWT  | | Mail  | |User | |Temp| |Phone|  | ws_controller  |
- | Auth | | (OTP) | |     | |User| | OTP |  | (signaling,    |
- +------+ +-------+ +-----+ +----+ +-----+  |  presence)     |
-                                             +----------------+
-         |                    |
-   +-----+--------------------+------+
-   |           MongoDB               |
-   |         (Mongoose)              |
-   +---------------------------------+
-```
+Protected REST routes and `/ws` require:
+- `x-device-id`: Device ID
+- `x-secret`: Raw device secret (verified in constant time against stored `SHA256(secret)`)
+- `x-timestamp`: Unix epoch milliseconds (`±30s` replay protection window)
 
-## Tech Stack
-
-| Layer            | Technology                      |
-| ---------------- | ------------------------------- |
-| **Runtime**      | Node.js (ES Modules)            |
-| **Framework**    | Express.js                      |
-| **Realtime**     | Socket.IO                       |
-| **Database**     | MongoDB via Mongoose             |
-| **Auth**         | JSON Web Tokens (JWT)           |
-| **Email**        | Nodemailer (Gmail SMTP)         |
-| **Security**     | Helmet, CORS, bcrypt            |
-
-## Project Structure
-
-```
-nexa_server/
-├── app.js                    # Entry point -- Express server, Socket.IO, all routes
-├── mongodb.js                # Mongoose database connection
-├── package.json
-│
-├── controllers/
-│   └── ws_controller.js      # WebSocket event handlers (signaling, presence)
-│
-├── middlewares/
-│   ├── all.js                # JWT creation/verification, OTP expiry utilities
-│   ├── mail.js               # Email & phone OTP delivery (Nodemailer)
-│   ├── generateOtp.js        # 4-digit OTP generator
-│   └── firebaseadmin.js      # Firebase Admin SDK initialization
-│
-└── model/
-    ├── user.js               # User schema (nexaId, phones, bio, avatar, status)
-    ├── tempUser.js            # Temporary user schema for email OTP verification
-    └── phoneOtp.js           # Phone OTP schema for number verification
-```
-
-## Features
-
-### Authentication
-- **Google Sign-In** -- Create or retrieve a user via Google credentials, returns JWT
-- **Email OTP** -- Request a one-time password sent to email, verify to sign in
-- **JWT Authorization** -- Bearer token middleware protecting authenticated routes
-
-### Real-Time Calling (Socket.IO)
-- **User Presence** -- Users register with their `nexaId` on connect; tracked as online/offline
-- **WebRTC Signaling** -- Relay `signal` events between users for peer-to-peer call setup
-- **Phone-to-NexaId Resolution** -- Call users by phone number; server resolves to their Nexa account
-
-### User Management
-- **Get User Profile** -- Fetch user data by `nexaId`
-- **Update Profile** -- Modify username, bio, avatar, and other fields
-- **Add Phone Number** -- Link a phone number via OTP verification
-- **Remove Phone Number** -- Unlink a previously added phone number
-
-## Getting Started
-
-### Prerequisites
-
-- **Node.js** v18+
-- **MongoDB** instance (local or Atlas)
-- **Gmail App Password** for email OTP delivery
-
-### Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/your-username/nexa_server.git
-cd nexa_server
-
-# Install dependencies
-npm install
-```
-
-### Environment Variables
-
-Create a `.env` file in the project root:
+## Configuration (`.env`)
 
 ```env
-MONGO_URI=mongodb://localhost:27017/nexa
-JWT_SECRET=your_jwt_secret_key
-EMAIL_USER=your_email@gmail.com
-EMAIL_PASS=your_gmail_app_password
+PORT=3000
+BASE_PATH=/nexa
+
+PGUSER="genesix"
+PGHOST="127.0.0.1"
+PGPORT="5432"
+PGDATABASE="nexa"
+PGPASSWORD="your_password"
+FIREBASE_SERVICE_ACCOUNT_PATH="/path/to/firebase-service-account.json"
 ```
 
-### Run the Server
+(`DATABASE_URL` is also supported as an alternative to `PG*` variables.)
+
+## Running & Testing
 
 ```bash
-# Development (with auto-reload)
-npm start
-
-# The server starts on port 5000
+go test ./...
+go run ./cmd/server
 ```
-
-## API Reference
-
-### Authentication
-
-| Method | Endpoint                      | Auth | Description                    |
-| ------ | ----------------------------- | ---- | ------------------------------ |
-| POST   | `/nexa/api/google/signin`     | No   | Sign in / register via Google  |
-| POST   | `/nexa/api/email/otp`         | No   | Request email OTP              |
-| POST   | `/nexa/api/email/signin`      | No   | Verify OTP and sign in         |
-
-### User Management
-
-| Method | Endpoint                          | Auth | Description              |
-| ------ | --------------------------------- | ---- | ------------------------ |
-| GET    | `/nexa/api/user/:nexaId`          | Yes  | Get user profile         |
-| PUT    | `/nexa/api/user/update/:nexaId`   | Yes  | Update user profile      |
-
-### Phone Number Management
-
-| Method | Endpoint                      | Auth | Description                     |
-| ------ | ----------------------------- | ---- | ------------------------------- |
-| POST   | `/nexa/api/number/otp`        | Yes  | Request phone OTP               |
-| POST   | `/nexa/api/number/add`        | Yes  | Add phone number (verify OTP)   |
-| PUT    | `/nexa/api/number/remove`     | Yes  | Remove a linked phone number    |
-
-### Socket.IO Events
-
-| Event        | Direction       | Description                                    |
-| ------------ | --------------- | ---------------------------------------------- |
-| `register`   | Client > Server | Register user presence with `nexaId`            |
-| `signal`     | Client > Server | Send WebRTC signal to another user              |
-| `signal`     | Server > Client | Relay incoming call signal to callee            |
-| `disconnect` | Client > Server | Auto-triggered; marks user as offline           |
-
-## License
-
-ISC

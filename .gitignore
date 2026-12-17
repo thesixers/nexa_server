@@ -1,2 +1,6 @@
-node_modules/
 .env
+*firebase-adminsdk*.json
+bin/
+nexa-server
+*.log
+nexaforcalls-firebase-adminsdk-fbsvc-bb3d69c035.json
