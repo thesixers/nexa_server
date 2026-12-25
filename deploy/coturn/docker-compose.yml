@@ -1,0 +1,11 @@
+services:
+  coturn:
+    image: coturn/coturn:4.6
+    container_name: nexa-coturn
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      # Uncomment if using Let's Encrypt certs for turns:// on 5349:
+      # - /etc/letsencrypt:/etc/letsencrypt:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]

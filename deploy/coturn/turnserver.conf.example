@@ -1,0 +1,37 @@
+# Copy to turnserver.conf and fill in realm, external-ip, TLS certs, and static-auth-secret.
+# Match static-auth-secret with TURN_SHARED_SECRET in nexa-server/.env.
+
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+
+# Time-limited HMAC-SHA1 credentials (TURN REST API) minted by GET /ice-servers.
+use-auth-secret
+static-auth-secret=REPLACE_WITH_LONG_RANDOM_SECRET
+realm=turn.example.com
+
+# Set to your VPS public IP (or public-ip/private-ip behind cloud NAT).
+# external-ip=203.0.113.10
+
+# Optional TLS certificate for turns:// on port 5349 (recommended for restrictive firewalls).
+# cert=/etc/letsencrypt/live/turn.example.com/fullchain.pem
+# pkey=/etc/letsencrypt/live/turn.example.com/privkey.pem
+
+# UDP relay port range (open 49152-65535/udp in firewall).
+min-port=49152
+max-port=65535
+
+# Hardening: block relaying to private/loopback/link-local addresses.
+no-multicast-peers
+no-cli
+no-tlsv1
+no-tlsv1_1
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff::

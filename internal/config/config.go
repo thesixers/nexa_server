@@ -2,11 +2,18 @@ package config
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+)
+
+const (
+	defaultTURNTTLSeconds = 3600
+	maxTURNTTLSeconds     = 86400
 )
 
 type Config struct {
@@ -14,6 +21,12 @@ type Config struct {
 	DatabaseURL                string
 	BasePath                   string
 	FirebaseServiceAccountPath string
+	FirebaseProjectID          string
+	STUNURLs                   []string
+	TURNURLs                   []string
+	TURNSharedSecret           string
+	TURNTTLSeconds             int
+	TrustProxy                 bool
 }
 
 func Load() (Config, error) {
@@ -41,13 +54,75 @@ func FromEnv() (Config, error) {
 	if firebasePath == "" {
 		firebasePath = strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
 	}
+	firebaseProjectID := strings.TrimSpace(os.Getenv("FIREBASE_PROJECT_ID"))
+	if firebaseProjectID == "" && firebasePath != "" {
+		firebaseProjectID = readProjectIDFromServiceAccount(firebasePath)
+	}
+
+	stunURLs := splitCSVEnv("STUN_URLS")
+	turnURLs := splitCSVEnv("TURN_URLS")
+	turnSecret := strings.TrimSpace(os.Getenv("TURN_SHARED_SECRET"))
+	turnTTL := parsePositiveIntEnv("TURN_TTL_SECONDS", defaultTURNTTLSeconds, maxTURNTTLSeconds)
+
+	trustProxy := strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true") ||
+		strings.TrimSpace(os.Getenv("TRUST_PROXY")) == "1"
 
 	return Config{
 		Port:                       port,
 		DatabaseURL:                dbURL,
 		BasePath:                   basePath,
 		FirebaseServiceAccountPath: firebasePath,
+		FirebaseProjectID:          firebaseProjectID,
+		STUNURLs:                   stunURLs,
+		TURNURLs:                   turnURLs,
+		TURNSharedSecret:           turnSecret,
+		TURNTTLSeconds:             turnTTL,
+		TrustProxy:                 trustProxy,
 	}, nil
+}
+
+func readProjectIDFromServiceAccount(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var sa struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := json.Unmarshal(raw, &sa); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sa.ProjectID)
+}
+
+func parsePositiveIntEnv(key string, fallback, maxVal int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	if maxVal > 0 && parsed > maxVal {
+		return maxVal
+	}
+	return parsed
+}
+
+func splitCSVEnv(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func resolveDatabaseURL() (string, error) {

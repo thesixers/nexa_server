@@ -10,9 +10,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/genesix/nexa-server/internal/auth"
 	"github.com/genesix/nexa-server/internal/config"
 	"github.com/genesix/nexa-server/internal/db"
 	"github.com/genesix/nexa-server/internal/httpapi"
+	"github.com/genesix/nexa-server/internal/ice"
 	"github.com/genesix/nexa-server/internal/push"
 	"github.com/genesix/nexa-server/internal/store"
 	"github.com/genesix/nexa-server/internal/ws"
@@ -67,7 +69,25 @@ func main() {
 
 	st := store.NewPostgresStore(pool)
 	hub := ws.NewHub(st, pusher, logger, httpapi.DeviceIDFromContext)
+	iceProvider := ice.NewProvider(cfg.STUNURLs, cfg.TURNURLs, cfg.TURNSharedSecret, cfg.TURNTTLSeconds)
+	if iceProvider.TURNEnabled() {
+		logger.Info("TURN ephemeral credentials enabled", "turn_urls", len(cfg.TURNURLs), "ttl_seconds", cfg.TURNTTLSeconds)
+	} else if len(cfg.TURNURLs) > 0 || cfg.TURNSharedSecret != "" {
+		logger.Warn("TURN incomplete (set both TURN_URLS and TURN_SHARED_SECRET); serving STUN only")
+	} else {
+		logger.Warn("TURN unset; serving STUN only (symmetric NAT / CGNAT calls may fail)")
+	}
+	firebaseVerifier := auth.NewFirebaseVerifier(cfg.FirebaseProjectID)
+	if cfg.FirebaseProjectID != "" {
+		logger.Info("Firebase Phone Auth ID-token verifier enabled", "project_id", cfg.FirebaseProjectID)
+	} else {
+		logger.Warn("FIREBASE_PROJECT_ID unset (and no service account project_id); /verify/firebase disabled")
+	}
+
 	api := httpapi.NewServer(st, hub, hub, logger, cfg.BasePath)
+	api.SetICEProvider(iceProvider)
+	api.SetTrustProxy(cfg.TrustProxy)
+	api.SetFirebaseVerifier(firebaseVerifier)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

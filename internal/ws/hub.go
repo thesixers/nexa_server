@@ -23,7 +23,10 @@ const (
 	maxMessageSize     = 64 * 1024
 	sendBufSize        = 64
 	pendingCallTTL     = 30 * time.Second
+	maxPendingSignals  = 64
 	pushRequestTimeout = 8 * time.Second
+	wsFrameRatePerSec  = 15.0
+	wsFrameBurst       = 30.0
 )
 
 type DeviceIDExtractor func(ctx context.Context) (string, bool)
@@ -54,11 +57,13 @@ type pendingCall struct {
 }
 
 type client struct {
-	hub       *Hub
-	deviceID  string
-	conn      *websocket.Conn
-	send      chan []byte
-	closeOnce sync.Once
+	hub          *Hub
+	deviceID     string
+	conn         *websocket.Conn
+	send         chan []byte
+	closeOnce    sync.Once
+	frameTokens  float64
+	lastFrameRef time.Time
 }
 
 type inboundFrame struct {
@@ -132,10 +137,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := &client{
-		hub:      h,
-		deviceID: deviceID,
-		conn:     conn,
-		send:     make(chan []byte, sendBufSize),
+		hub:          h,
+		deviceID:     deviceID,
+		conn:         conn,
+		send:         make(chan []byte, sendBufSize),
+		frameTokens:  wsFrameBurst,
+		lastFrameRef: time.Now(),
 	}
 
 	h.register(c)
@@ -226,6 +233,17 @@ func (h *Hub) PendingCount() int {
 	return len(h.pendingByID)
 }
 
+func isOfferSignal(raw json.RawMessage) bool {
+	var header struct {
+		Type string `json:"type"`
+		SDP  string `json:"sdp"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return false
+	}
+	return header.Type == "offer" && header.SDP != ""
+}
+
 func (h *Hub) handleOfflineSignal(
 	callerDeviceID string,
 	calleeDeviceID string,
@@ -248,8 +266,16 @@ func (h *Hub) handleOfflineSignal(
 	}
 
 	if existing != nil {
-		existing.signals = append(existing.signals, signal)
+		if len(existing.signals) < maxPendingSignals {
+			existing.signals = append(existing.signals, signal)
+		}
 	} else {
+		// Only start a pending call (and wake the callee via FCM) on an SDP offer;
+		// drop stray late candidates/answers so they cannot trigger a phantom ring.
+		if !isOfferSignal(signal) {
+			h.mu.Unlock()
+			return
+		}
 		callID := generateCallID()
 		p := &pendingCall{
 			callID:         callID,
@@ -441,6 +467,22 @@ func (c *client) close() {
 	})
 }
 
+func (c *client) allowFrame(now time.Time) bool {
+	elapsed := now.Sub(c.lastFrameRef).Seconds()
+	if elapsed > 0 {
+		c.frameTokens += elapsed * wsFrameRatePerSec
+		if c.frameTokens > wsFrameBurst {
+			c.frameTokens = wsFrameBurst
+		}
+		c.lastFrameRef = now
+	}
+	if c.frameTokens < 1.0 {
+		return false
+	}
+	c.frameTokens -= 1.0
+	return true
+}
+
 func (c *client) readPump() {
 	defer c.hub.unregister(c)
 
@@ -454,6 +496,10 @@ func (c *client) readPump() {
 		_, message, err := c.conn.ReadMessage()
 		if err != nil {
 			break
+		}
+		if !c.allowFrame(time.Now()) {
+			c.hub.logger.Warn("dropping rate-limited websocket frame", "device_id", c.deviceID)
+			continue
 		}
 
 		var frame inboundFrame
@@ -494,6 +540,14 @@ func (c *client) handleFrame(frame inboundFrame) {
 		}
 		if phones == nil {
 			phones = []string{}
+		}
+		// Block unverified devices from initiating calls or spoofing caller IDs.
+		if isOfferSignal(frame.Signal) && len(phones) == 0 {
+			c.hub.sendTo(c.deviceID, outboundControl{
+				Type: "verification-required",
+				From: "server",
+			})
+			return
 		}
 
 		delivered := c.hub.sendTo(frame.To, outboundSignal{

@@ -35,3 +35,26 @@ func TestFromEnvRequiresPGDatabaseWhenNoDatabaseURL(t *testing.T) {
 		t.Fatal("expected error when PGDATABASE is empty")
 	}
 }
+
+func TestFromEnvParsesICEAndTURNSettings(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://u:p@127.0.0.1:5432/nexa?sslmode=disable")
+	t.Setenv("STUN_URLS", "stun:stun1.example.com:3478, stun:stun2.example.com:3478")
+	t.Setenv("TURN_URLS", "turn:turn.example.com:3478?transport=udp, turns:turn.example.com:5349?transport=tcp")
+	t.Setenv("TURN_SHARED_SECRET", "topsecret")
+	t.Setenv("TURN_TTL_SECONDS", "999999")
+	t.Setenv("TRUST_PROXY", "true")
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.STUNURLs) != 2 || len(cfg.TURNURLs) != 2 {
+		t.Fatalf("unexpected urls: stun=%v turn=%v", cfg.STUNURLs, cfg.TURNURLs)
+	}
+	if cfg.TURNSharedSecret != "topsecret" || cfg.TURNTTLSeconds != maxTURNTTLSeconds {
+		t.Fatalf("unexpected turn settings: secret=%q ttl=%d", cfg.TURNSharedSecret, cfg.TURNTTLSeconds)
+	}
+	if !cfg.TrustProxy {
+		t.Fatal("expected TrustProxy=true")
+	}
+}
